@@ -1,4 +1,32 @@
-salarie;equipe;type;date_debut;date_fin;solde_jours;justificatif
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contrôle des absences et congés</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 960px; padding: 24px 16px; color: #1d2433; background: #fff; line-height: 1.5; }
+  h1 { margin-bottom: 4px; }
+  label { display: block; font-weight: 600; margin: 20px 0 6px; }
+  textarea { box-sizing: border-box; width: 100%; height: 220px; font-family: ui-monospace, monospace; font-size: 13px; padding: 10px; border: 1px solid #9aa3b5; border-radius: 6px; }
+  button { margin-top: 12px; padding: 10px 20px; font-size: 15px; border: 0; border-radius: 6px; background: #2447a8; color: #fff; cursor: pointer; }
+  .defile { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; margin-top: 8px; }
+  th, td { border: 1px solid #d5d9e2; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #f0f2f7; }
+  tr.ok td.statut { background: #dff2e1; }
+  tr.verif td.statut { background: #fff1c7; }
+  tr.bloque td.statut { background: #fbdada; }
+  #message { margin-top: 16px; font-weight: 600; }
+  footer { margin-top: 32px; border-top: 1px solid #d5d9e2; padding-top: 12px; }
+</style>
+</head>
+<body>
+<h1>Contrôle des absences et congés</h1>
+<p>Cet outil vérifie les demandes d'absence et de congé et signale ce qu'un humain doit regarder, sans jamais accepter ni refuser une demande.</p>
+
+<label for="donnees">Données CSV : salarie;equipe;type;date_debut;date_fin;solde_jours;justificatif</label>
+<textarea id="donnees" spellcheck="false">salarie;equipe;type;date_debut;date_fin;solde_jours;justificatif
 Camille Martin;Comptabilité;CP;2027-02-15;2027-02-19;12;
 Lucas Bernard;Comptabilité;CP;2027-02-17;2027-02-18;8;
 Inès Petit;Commercial;RTT;2027-01-08;2027-01-08;4;
@@ -6,4 +34,145 @@ Hugo Durand;Informatique;CP;2027-05-03;2027-05-14;6;
 Sarah Moreau;Commercial;Maladie;2026-12-07;2026-12-08;;non
 Nathan Leroy;Informatique;;2026-12-04;2026-12-04;;non
 Emma Roux;Administratif;Événement familial;2027-01-14;2027-01-15;;oui
-Inès Petit;Commercial;RTT;2027-01-08;2027-01-08;4;
+Inès Petit;Commercial;RTT;2027-01-08;2027-01-08;4;</textarea>
+<p>Dates au format AAAA-MM-JJ. Types reconnus : CP, RTT, Sans solde, Maladie, Événement familial. Les jours sont comptés du lundi au vendredi, hors jours fériés.</p>
+<button id="bouton" type="button">Vérifier les demandes</button>
+
+<p id="message" role="status"></p>
+<div class="defile" id="resultat"></div>
+
+<footer><a href="README.md">Lire la fiche de poste de l'agent (README)</a></footer>
+
+<script>
+const COLONNES = ["salarie", "equipe", "type", "date_debut", "date_fin", "solde_jours", "justificatif"];
+const TYPES = ["cp", "rtt", "sans solde", "maladie", "événement familial"];
+
+function lireDate(texte) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(texte);
+  if (!m) return null;
+  const d = new Date(Date.UTC(+m[1], m[2] - 1, +m[3]));
+  return d.toISOString().slice(0, 10) === texte ? d : null;
+}
+
+function paques(an) {
+  const a = an % 19, b = Math.floor(an / 100), c = an % 100;
+  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - (c % 4)) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const n = h + l - 7 * m + 114;
+  return new Date(Date.UTC(an, Math.floor(n / 31) - 1, (n % 31) + 1));
+}
+
+function estFerie(d) {
+  const fixes = ["01-01", "05-01", "05-08", "07-14", "08-15", "11-01", "11-11", "12-25"];
+  if (fixes.includes(d.toISOString().slice(5, 10))) return true;
+  const ecart = Math.round((d - paques(d.getUTCFullYear())) / 86400000);
+  return [1, 39, 50].includes(ecart); // lundi de Pâques, Ascension, lundi de Pentecôte
+}
+
+function joursOuvres(debut, fin) {
+  let total = 0;
+  for (let d = new Date(debut); d <= fin; d.setUTCDate(d.getUTCDate() + 1)) {
+    if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6 && !estFerie(d)) total++;
+  }
+  return total;
+}
+
+function lireCSV(texte) {
+  const lignes = texte.split(/\r?\n/).filter(l => l.trim() !== "");
+  if (lignes.length < 2) throw new Error("Collez la ligne d'en-tête et au moins une demande.");
+  const sep = [";", "\t", ","].find(s => lignes[0].includes(s)) || ";";
+  const decouper = l => l.split(sep).map(v => v.trim().replace(/^"(.*)"$/, "$1"));
+  const entete = decouper(lignes[0]).map(v => v.toLowerCase());
+  const manquantes = COLONNES.filter(c => !entete.includes(c));
+  if (manquantes.length) throw new Error("Colonnes manquantes : " + manquantes.join(", "));
+  return lignes.slice(1).map(l => {
+    const valeurs = decouper(l);
+    return Object.fromEntries(COLONNES.map(c => [c, valeurs[entete.indexOf(c)] || ""]));
+  });
+}
+
+function analyser(demandes) {
+  const lignes = demandes.map(d => {
+    const debut = lireDate(d.date_debut), fin = lireDate(d.date_fin);
+    const valide = debut && fin && debut <= fin && fin - debut <= 366 * 86400000;
+    return { ...d, debut, fin, valide, cle: d.type.toLowerCase(), jours: valide ? joursOuvres(debut, fin) : null };
+  });
+  const cumul = {};
+
+  return lignes.map((l, i) => {
+    const bloquants = [], alertes = [];
+    if (!l.salarie) bloquants.push("Salarié non renseigné");
+    if (!l.valide) bloquants.push("Dates invalides");
+    if (!l.type) bloquants.push("Absence sans motif");
+    else if (!TYPES.includes(l.cle)) bloquants.push("Type inconnu");
+
+    const chevauche = lignes.filter((a, j) => j !== i && a.valide && l.valide && a.debut <= l.fin && l.debut <= a.fin);
+    if (chevauche.some(a => a.salarie === l.salarie)) bloquants.push("Doublon ou dates qui se chevauchent");
+    const collegues = [...new Set(chevauche.filter(a => a.equipe === l.equipe && a.salarie !== l.salarie).map(a => a.salarie))];
+    if (collegues.length) alertes.push("Même période que " + collegues.join(", "));
+
+    if ((l.cle === "cp" || l.cle === "rtt") && l.valide) {
+      const solde = Number(l.solde_jours.replace(",", "."));
+      if (l.solde_jours === "" || Number.isNaN(solde)) bloquants.push("Solde manquant ou illisible");
+      else {
+        const cle = l.salarie + "|" + l.cle;
+        cumul[cle] = (cumul[cle] || 0) + l.jours;
+        if (cumul[cle] > solde) alertes.push("Solde insuffisant (" + cumul[cle] + " j demandés au total, " + solde + " j disponibles)");
+      }
+    }
+    if ((l.cle === "maladie" || l.cle === "événement familial") && l.justificatif.toLowerCase() !== "oui") {
+      bloquants.push("Justificatif manquant");
+    }
+
+    let niveau = "ok", statut, qui;
+    if (bloquants.length) {
+      niveau = "bloque"; statut = "À compléter ou corriger"; qui = "Agent : relance, puis RRH";
+    } else {
+      if (alertes.length) niveau = "verif";
+      statut = alertes.length ? "À vérifier" : "Prête à transmettre";
+      if (l.cle === "cp" || l.cle === "rtt") qui = "Manager";
+      else if (l.cle === "sans solde") qui = "RRH, après avis du manager";
+      else qui = "RRH";
+    }
+    return { niveau, cellules: [l.salarie, l.equipe, l.type, l.date_debut, l.date_fin, l.jours ?? "?", statut, [...bloquants, ...alertes].join(" ; ") || "Rien à signaler", qui] };
+  });
+}
+
+function afficher() {
+  const message = document.getElementById("message");
+  const zone = document.getElementById("resultat");
+  zone.replaceChildren();
+  let resultats;
+  try {
+    resultats = analyser(lireCSV(document.getElementById("donnees").value));
+  } catch (e) {
+    message.textContent = e.message;
+    return;
+  }
+  const table = document.createElement("table");
+  const tete = table.createTHead().insertRow();
+  ["Salarié", "Équipe", "Type", "Début", "Fin", "Jours", "Statut", "Remarques", "À voir par"].forEach(titre => {
+    const th = document.createElement("th");
+    th.textContent = titre;
+    tete.appendChild(th);
+  });
+  const corps = table.createTBody();
+  resultats.forEach(r => {
+    const tr = corps.insertRow();
+    tr.className = r.niveau;
+    r.cellules.forEach((valeur, i) => {
+      const td = tr.insertCell();
+      td.textContent = valeur;
+      if (i === 6) td.className = "statut";
+    });
+  });
+  zone.appendChild(table);
+  const aRegarder = resultats.filter(r => r.niveau !== "ok").length;
+  message.textContent = resultats.length + " demandes analysées, dont " + aRegarder + " à regarder.";
+}
+
+document.getElementById("bouton").addEventListener("click", afficher);
+</script>
+</body>
+</html>
