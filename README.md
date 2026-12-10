@@ -12,6 +12,7 @@ Tenir à jour et fiabiliser les absences et congés avant la paie, pour que chaq
 - Répondre aux salariés sur leur solde et l'état de leurs demandes.
 - Préparer pour la paie, à date fixe, le récapitulatif des absences et la liste des anomalies.
 
+
 ## Ce qu'il décide seul
 - Déclarer une demande complète ou incomplète.
 - Envoyer accusés de réception et relances.
